@@ -64,6 +64,8 @@ const SETTINGS_SCHEMA: Record<keyof AppSettings, string> = {
   browserShowBookmarksBar: 'boolean',
   browserShowTabSidebar: 'boolean',
   browserNewTabBehavior: 'string',
+  browserPermissionExceptions: 'array',
+  browserExternalProtocolExceptions: 'array',
   terminalLinkOpenTarget: 'string',
   sidebarTintOpacity: 'number',
   showFileExplorerOnLaunch: 'boolean',

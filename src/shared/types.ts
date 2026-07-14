@@ -1158,6 +1158,16 @@ export interface SidebarLayout {
   right: SidebarView[]
 }
 
+export interface BrowserPermissionException {
+  origins: string[]
+  permissions: string[]
+}
+
+export interface BrowserExternalProtocolException {
+  origins: string[]
+  protocols: string[]
+}
+
 /** Version of the telemetry/privacy notice. Bump when the privacy policy
  *  materially changes so every user sees the informational notice once more.
  *  v1 = the old opt-in consent dialog era; v2 = always-on telemetry notice. */
@@ -1267,6 +1277,12 @@ export interface AppSettings {
   browserShowTabSidebar: boolean
   /** What a freshly-opened browser panel / new tab loads. */
   browserNewTabBehavior: BrowserNewTabBehavior
+  /** Exact-origin permission exceptions for embedded browser webviews. Empty
+   *  by default; users can opt in for site-specific Chromium permissions. */
+  browserPermissionExceptions: BrowserPermissionException[]
+  /** Exact-origin external protocol exceptions for embedded browser webviews.
+   *  Protocol entries are matched as protocol string prefixes, e.g. "foo:". */
+  browserExternalProtocolExceptions: BrowserExternalProtocolException[]
   /** Where a Cmd/Ctrl+clicked terminal link opens.
    *  - 'ask': prompt once, with an option to remember the choice.
    *  - 'canvas': reuse/create an in-app browser panel.
@@ -1378,6 +1394,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   browserShowBookmarksBar: true,
   browserShowTabSidebar: true,
   browserNewTabBehavior: 'startPage',
+  browserPermissionExceptions: [],
+  browserExternalProtocolExceptions: [],
   terminalLinkOpenTarget: 'ask',
 
   // Sidebar

@@ -1,8 +1,9 @@
 import { app, session, shell, type Session, type WebContents } from 'electron'
 import log from './logger'
 import { disableWebviewHardening } from './featureFlags'
+import { getSettingSync } from './store'
 import { BROWSER_SHORTCUT } from '../shared/ipc-channels'
-import type { BrowserShortcutAction } from '../shared/types'
+import type { BrowserExternalProtocolException, BrowserPermissionException, BrowserShortcutAction } from '../shared/types'
 
 /** Map a webview guest key event to a browser navigation action. Returns null
  *  for keys we don't own, so the guest page handles them normally. Uses
@@ -54,6 +55,7 @@ function isOAuthUrl(url: string): boolean {
 }
 
 const configuredGuestSessions = new Set<string>()
+const DEFAULT_ALLOWED_GUEST_PERMISSIONS = new Set(['cookies', 'storage-access'])
 
 function isTrustedAppUrl(url: string): boolean {
   if (url.startsWith('file://')) return true
@@ -78,22 +80,124 @@ function isAllowedGuestUrl(url: string): boolean {
   }
 }
 
+function originForUrl(url: string | undefined): string | null {
+  if (!url) return null
+  try {
+    return new URL(url).origin
+  } catch {
+    return null
+  }
+}
+
+function originCandidatesForPermissionCheck(
+  requestingOrigin: string,
+  details: Electron.PermissionCheckHandlerHandlerDetails,
+  webContents: WebContents | null,
+): string[] {
+  const candidates = [details.requestingUrl ?? requestingOrigin, webContents?.getURL()]
+  return candidates.flatMap((url) => {
+    const origin = originForUrl(url)
+    return origin ? [origin] : []
+  })
+}
+
+function originCandidatesForPermissionRequest(
+  details: Electron.PermissionRequest,
+  webContents: WebContents,
+): string[] {
+  const candidates = [details.requestingUrl, webContents.getURL()]
+  return candidates.flatMap((url) => {
+    const origin = originForUrl(url)
+    return origin ? [origin] : []
+  })
+}
+
+function externalProtocolForUrl(url: string | undefined): string | null {
+  if (!url) return null
+  try {
+    return new URL(url).protocol.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+function hasExactOrigin(originCandidates: string[], origins: string[]): boolean {
+  const configuredOrigins = new Set(origins.map(originForUrl).filter((origin): origin is string => Boolean(origin)))
+  return originCandidates.some((origin) => configuredOrigins.has(origin))
+}
+
+export function isBrowserPermissionExceptionAllowed(
+  exceptions: BrowserPermissionException[],
+  originCandidates: string[],
+  permission: string,
+): boolean {
+  return exceptions.some((entry) => (
+    entry.permissions.includes(permission) && hasExactOrigin(originCandidates, entry.origins)
+  ))
+}
+
+export function isBrowserExternalProtocolExceptionAllowed(
+  exceptions: BrowserExternalProtocolException[],
+  originCandidates: string[],
+  externalUrl: string | undefined,
+): boolean {
+  const externalProtocol = externalProtocolForUrl(externalUrl)
+  if (!externalProtocol) return false
+  return exceptions.some((entry) => (
+    hasExactOrigin(originCandidates, entry.origins)
+    && entry.protocols.some((protocol) => externalProtocol.startsWith(protocol.toLowerCase()))
+  ))
+}
+
+function isConfiguredGuestPermissionAllowed(originCandidates: string[], permission: string): boolean {
+  return isBrowserPermissionExceptionAllowed(
+    getSettingSync('browserPermissionExceptions'),
+    originCandidates,
+    permission,
+  )
+}
+
+function isConfiguredExternalProtocolAllowed(originCandidates: string[], externalUrl: string | undefined): boolean {
+  return isBrowserExternalProtocolExceptionAllowed(
+    getSettingSync('browserExternalProtocolExceptions'),
+    originCandidates,
+    externalUrl,
+  )
+}
+
 function configureGuestSessionPolicies(targetSession: Session, sessionKey: string): void {
   if (configuredGuestSessions.has(sessionKey)) return
   configuredGuestSessions.add(sessionKey)
 
-  const allowedPermissions = new Set(['cookies', 'storage-access'])
-
-  targetSession.setPermissionRequestHandler((_wc, permission, callback) => {
-    if (allowedPermissions.has(permission)) {
+  targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (DEFAULT_ALLOWED_GUEST_PERMISSIONS.has(permission)) {
       callback(true)
       return
     }
-    log.warn('[webview] Denied guest permission request: %s', permission)
+
+    const originCandidates = originCandidatesForPermissionRequest(details, webContents)
+    if (permission === 'openExternal') {
+      const externalUrl = (details as Electron.OpenExternalPermissionRequest).externalURL
+      if (isConfiguredExternalProtocolAllowed(originCandidates, externalUrl)) {
+        callback(true)
+        return
+      }
+    } else if (isConfiguredGuestPermissionAllowed(originCandidates, permission)) {
+      callback(true)
+      return
+    }
+
     callback(false)
   })
 
-  targetSession.setPermissionCheckHandler((_wc, permission) => allowedPermissions.has(permission))
+  targetSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    if (DEFAULT_ALLOWED_GUEST_PERMISSIONS.has(permission)) return true
+    if (permission === 'openExternal') return false
+    return isConfiguredGuestPermissionAllowed(
+      originCandidatesForPermissionCheck(requestingOrigin, details, webContents),
+      permission,
+    )
+  })
 
   targetSession.webRequest.onBeforeRequest((details, callback) => {
     if (details.resourceType === 'mainFrame' && !isAllowedGuestUrl(details.url)) {
